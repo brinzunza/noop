@@ -9,6 +9,7 @@ enum NavItem: String, CaseIterable, Identifiable, Hashable {
     case live = "Live"
     case breathe = "Breathe"
     case intervals = "Intervals"
+    case motionLab = "Motion Lab"
     case explore = "Explore"
     case compare = "Compare"
     case insights = "Insights"
@@ -46,6 +47,7 @@ enum NavItem: String, CaseIterable, Identifiable, Hashable {
         case .live: return "Live"
         case .breathe: return "Breathe"
         case .intervals: return "Intervals"
+        case .motionLab: return "Motion Lab"
         case .explore: return "Explore"
         case .compare: return "Compare"
         case .insights: return "Insights"
@@ -90,6 +92,7 @@ enum NavItem: String, CaseIterable, Identifiable, Hashable {
         case .live: return String(localized: "Live")
         case .breathe: return String(localized: "Breathe")
         case .intervals: return String(localized: "Intervals")
+        case .motionLab: return String(localized: "Motion Lab")
         case .explore: return String(localized: "Explore")
         case .compare: return String(localized: "Compare")
         case .insights: return String(localized: "Insights")
@@ -126,6 +129,7 @@ enum NavItem: String, CaseIterable, Identifiable, Hashable {
         case .live: return "waveform.path.ecg"
         case .breathe: return "lungs.fill"
         case .intervals: return "timer"
+        case .motionLab: return "waveform.path.ecg.rectangle"
         case .explore: return "square.grid.2x2.fill"
         case .compare: return "chart.line.uptrend.xyaxis"
         case .insights: return "lightbulb.fill"
@@ -172,7 +176,7 @@ struct NavGroup: Identifiable {
         NavGroup(title: "Today", id: "today", items: [.today]),
         NavGroup(title: "Sleep", id: "sleep", items: [.sleep]),
         NavGroup(title: "Body", id: "body", items: [
-            .workouts, .live, .health, .stress, .intervals, .breathe,
+            .workouts, .live, .motionLab, .health, .stress, .intervals, .breathe,
         ]),
         // S6: the overlapping insight surfaces (Intelligence / What Moves You / Insights / Insights Hub)
         // all collapse under this single Insights group rather than scattering across the flat list.
@@ -439,6 +443,7 @@ struct RootView: View {
         case .live: liveDetail
         case .breathe: BreathingView()
         case .intervals: IntervalTimerView()
+        case .motionLab: MotionLabView()
         case .explore: MetricExplorerView()
         case .compare: CompareView()
         case .insights: InsightsView()

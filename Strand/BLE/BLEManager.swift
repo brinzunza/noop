@@ -921,6 +921,9 @@ public final class BLEManager: NSObject, ObservableObject {
     /// Re-entrancy guard for captureRawAccel: true while a bounded on-demand window is running.
     /// A second tap is a no-op until the active capture's asyncAfter block fires and clears this.
     private var rawCaptureInFlight = false
+    /// Live raw-IMU feed for the Motion Lab screen (graphs + rep/set/exercise detection). Idle — and a
+    /// single integer compare per frame — unless `startLiveMotion()` is running.
+    public let motion = LiveMotionStream()
     private var rawCaptureStoppedAt = Date.distantPast
     private var unexpectedImuStopAt = Date.distantPast
     /// Ordered queue of frames awaiting drain through the serial Backfiller task.
@@ -2252,6 +2255,37 @@ public final class BLEManager: NSObject, ObservableObject {
         rawCaptureInFlight = false
         rawCaptureStoppedAt = Date()
         log("Raw-data session: stopped + flushed")
+    }
+
+    /// Start the live motion stream behind Motion Lab: the same START_RAW_DATA + TOGGLE_IMU_MODE sequence
+    /// the raw-data session uses, plus the graph/rep engine. Returns false (and says why in the log) when
+    /// the strap is not connected or another raw capture already owns the producer.
+    @discardableResult
+    public func startLiveMotion() -> Bool {
+        guard state.connected else { log("Motion Lab: not connected"); return false }
+        guard startGroundTruthRawCapture(sessionId: "motion-lab") else {
+            log("Motion Lab: another raw capture is running — stop it first")
+            return false
+        }
+        // WHOOP 4.0: the type-43 IMU record rides the R10/R11 realtime stream (command 63, documented as the
+        // observed switch; 81/106 above are the shared raw-data path whose 4.0 effect is not confirmed).
+        // 63 is normally already on after bond, so this is a belt-and-braces re-arm, not a new mode.
+        if selectedModel.deviceFamily != .whoop5 { send(.sendR10R11Realtime, payload: [0x01]) }
+        motion.begin()
+        log("Motion Lab: stream started")
+        return true
+    }
+
+    /// Stop the live motion stream and the strap's IMU producer. No-op if Motion Lab isn't the owner.
+    public func stopLiveMotion() async {
+        guard motion.isStreaming else { return }
+        motion.end()
+        await stopGroundTruthRawCapture()
+        // Release the 4.0 R10/R11 burst only if no Live screen or continuous capture still wants it.
+        if selectedModel.deviceFamily != .whoop5, !screenWantsRealtime, !keepRealtimeForData {
+            send(.sendR10R11Realtime, payload: [0x00])
+        }
+        log("Motion Lab: stream stopped")
     }
 
     /// Stop a realtime IMU producer left armed after a crash, lost stop write, or another client.
@@ -6326,6 +6360,7 @@ extension BLEManager: @preconcurrency CBCentralManagerDelegate {
         // A user capture remains represented by RawDataSessionStore, but its transport must be re-armed
         // on the next connection. Keeping this true would make that reconnect attempt a silent no-op.
         rawCaptureInFlight = false
+        motion.noteLinkLost()   // the IMU producer died with the link; the Motion Lab stream is over
         // The strap forgets the realtime-HR toggle across a disconnect; the post-bond branch re-arms it
         // from `wantsRealtime`. Clear only the "what we last sent" flag — `screenWantsRealtime` /
         // `keepRealtimeForData` (and thus `wantsRealtime`) are intent and must survive a reconnect so the
@@ -7442,6 +7477,7 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
                 // the router + collector re-checks the invariant).
                 let parsed = parseFrame(frame, family: .whoop4)
                 router.handle(parsed: parsed, frame: frame)       // live/UI path
+                motion.ingest(frame: frame)                       // Motion Lab graph + rep engine (no-op unless streaming)
                 //
                 // WHAT IS AND IS NOT GATED BELOW (standing risk, recorded rather than fixed here).
                 //
@@ -7555,6 +7591,7 @@ extension BLEManager: @preconcurrency CBPeripheralDelegate {
                     // BEFORE the offload branch so it catches the burst; no-op unless capture is on.
                     puffinDeepBufferLog.appendIfDeepBuffer(frame: frame, char: characteristic.uuid, isOffload: isOffload)
                     stopUnexpectedRealtimeImu(frame, isOffload: isOffload)
+                    if !isOffload { motion.ingest(frame: frame) }   // Motion Lab (live frames only; no-op unless streaming)
                     // #423: the queryable twin of that diagnostics line — persist the decoded 100 Hz 6-axis
                     if isOffload {
                         // Same policy as WHOOP4: historical offload frames are bulk sync traffic.
