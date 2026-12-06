@@ -84,7 +84,7 @@ struct MotionLabContent: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(stream.isStreaming ? "Streaming" : "Motion stream")
                         .font(StrandFont.headline)
-                        .foregroundColor(Palette.textPrimary)
+                        .foregroundColor(StrandPalette.textPrimary)
                     Spacer()
                     if stream.isStreaming {
                         Circle().fill(Color.green).frame(width: 8, height: 8)
@@ -94,10 +94,10 @@ struct MotionLabContent: View {
                     PacketWatchdog(stream: stream)
                 } else if !connected {
                     Text("Connect your strap to start. Motion Lab streams raw movement from the strap, which uses more battery than normal use.")
-                        .font(StrandFont.footnote).foregroundColor(Palette.textSecondary)
+                        .font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
                 } else {
                     Text("Wear the strap on your wrist (or forearm, the same way each time), tap Start, then train. It stops by itself after 90 minutes.")
-                        .font(StrandFont.footnote).foregroundColor(Palette.textSecondary)
+                        .font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
                 }
                 if startFailed {
                     Text("Couldn't start. Make sure the strap is connected and that no raw-data capture is running.")
@@ -129,33 +129,33 @@ struct MotionLabContent: View {
     // MARK: Live readout
 
     private var liveCard: some View {
-        StrandCard(tint: stream.engine.phase == .counting ? Palette.accent : nil) {
+        StrandCard(tint: stream.engine.phase == .counting ? StrandPalette.accent : nil) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(headline)
                     .font(StrandFont.title2)
-                    .foregroundColor(Palette.textPrimary)
+                    .foregroundColor(StrandPalette.textPrimary)
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
                 if stream.engine.phase == .counting {
                     HStack(alignment: .firstTextBaseline, spacing: 14) {
                         Text("\(stream.engine.reps)")
                             .font(StrandFont.number(64, weight: .bold))
-                            .foregroundColor(Palette.accent)
+                            .foregroundColor(StrandPalette.accent)
                             .monospacedDigit()
                         VStack(alignment: .leading, spacing: 2) {
                             Text(stream.engine.reps == 1 ? "rep" : "reps").font(StrandFont.subhead)
                             if let g = stream.engine.guess {
-                                Text(setLabel(for: g)).font(StrandFont.caption).foregroundColor(Palette.textSecondary)
+                                Text(setLabel(for: g)).font(StrandFont.caption).foregroundColor(StrandPalette.textSecondary)
                             }
                             if let p = stream.engine.periodS {
                                 Text(String(format: "%.1f s per rep", p)).font(StrandFont.caption)
-                                    .foregroundColor(Palette.textSecondary)
+                                    .foregroundColor(StrandPalette.textSecondary)
                             }
                         }
-                        .foregroundColor(Palette.textPrimary)
+                        .foregroundColor(StrandPalette.textPrimary)
                     }
                 } else if let sub = idleSubtitle {
-                    Text(sub).font(StrandFont.footnote).foregroundColor(Palette.textSecondary)
+                    Text(sub).font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
                 }
             }
         }
@@ -201,7 +201,7 @@ struct MotionLabContent: View {
     private var graphsCard: some View {
         StrandCard {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Last 10 seconds").font(StrandFont.headline).foregroundColor(Palette.textPrimary)
+                Text("Last 10 seconds").font(StrandFont.headline).foregroundColor(StrandPalette.textPrimary)
                 SeriesChart(
                     title: "Accelerometer", unit: "g", minHalfRange: 1.25, capacity: MotionGraphWindow.capacity,
                     series: [
@@ -228,26 +228,26 @@ struct MotionLabContent: View {
         StrandCard {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("Session").font(StrandFont.headline).foregroundColor(Palette.textPrimary)
+                    Text("Session").font(StrandFont.headline).foregroundColor(StrandPalette.textPrimary)
                     Spacer()
                     Text("\(stream.sets.count) sets · \(stream.sets.reduce(0) { $0 + $1.reps }) reps")
-                        .font(StrandFont.caption).foregroundColor(Palette.textSecondary)
+                        .font(StrandFont.caption).foregroundColor(StrandPalette.textSecondary)
                 }
                 ForEach(ExerciseBlock.blocks(from: stream.sets)) { block in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(block.name).font(StrandFont.subhead.weight(.semibold))
-                                .foregroundColor(Palette.textPrimary)
+                                .foregroundColor(StrandPalette.textPrimary)
                             Spacer()
                             Text("\(block.sets.count) \(block.sets.count == 1 ? "set" : "sets") · \(block.totalReps) reps")
-                                .font(StrandFont.caption).foregroundColor(Palette.textSecondary)
+                                .font(StrandFont.caption).foregroundColor(StrandPalette.textSecondary)
                         }
                         ForEach(Array(block.sets.enumerated()), id: \.element.id) { i, s in
                             setRow(s, number: i + 1)
                         }
                     }
                     if block.id != ExerciseBlock.blocks(from: stream.sets).last?.id {
-                        Divider().overlay(Palette.hairline)
+                        Divider().overlay(StrandPalette.hairline)
                     }
                 }
             }
@@ -257,10 +257,10 @@ struct MotionLabContent: View {
     private func setRow(_ s: DetectedSet, number: Int) -> some View {
         HStack(spacing: 10) {
             Text("\(number)").font(StrandFont.captionNumber).frame(width: 18)
-                .foregroundColor(Palette.textTertiary)
-            Text("\(s.reps) reps").font(StrandFont.bodyNumber).foregroundColor(Palette.textPrimary)
+                .foregroundColor(StrandPalette.textTertiary)
+            Text("\(s.reps) reps").font(StrandFont.bodyNumber).foregroundColor(StrandPalette.textPrimary)
             Text(String(format: "%.1f s/rep", s.features.periodS)).font(StrandFont.caption)
-                .foregroundColor(Palette.textSecondary)
+                .foregroundColor(StrandPalette.textSecondary)
             Spacer()
             if s.source == .pattern {
                 Text("Not named").font(StrandFont.caption).foregroundColor(.orange)
@@ -290,14 +290,14 @@ struct MotionLabContent: View {
     private var aboutCard: some View {
         StrandCard {
             VStack(alignment: .leading, spacing: 8) {
-                Text("How it works").font(StrandFont.headline).foregroundColor(Palette.textPrimary)
+                Text("How it works").font(StrandFont.headline).foregroundColor(StrandPalette.textPrimary)
                 Text("Reps and sets are found from the rhythm of your movement and work for any exercise where the wrist moves in a repeating pattern. Exercises are recognised by comparing a set to the ones you have named, so name a set once (tap the tag) and the next one is labelled automatically. Until then it shows a movement pattern such as an arm arc or a vertical drive.")
-                    .font(StrandFont.footnote).foregroundColor(Palette.textSecondary)
+                    .font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
                 Text("A wrist sensor can't see your whole body, so two exercises that move the wrist the same way can look alike. Streaming continues if you leave this screen. Tap Stop to end it.")
-                    .font(StrandFont.footnote).foregroundColor(Palette.textSecondary)
+                    .font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
                 if !stream.templates.isEmpty {
                     Text("Taught: " + stream.templates.map(\.name).joined(separator: ", "))
-                        .font(StrandFont.caption).foregroundColor(Palette.textTertiary)
+                        .font(StrandFont.caption).foregroundColor(StrandPalette.textTertiary)
                     Button("Forget taught exercises") { stream.forgetTaughtExercises() }
                         .buttonStyle(.borderless).font(StrandFont.caption)
                 }
@@ -324,9 +324,9 @@ private struct PacketWatchdog: View {
             Group {
                 if let gap, gap < 4 {
                     Text("Receiving motion data · \(stream.packets) packets")
-                        .foregroundColor(Palette.textSecondary)
+                        .foregroundColor(StrandPalette.textSecondary)
                 } else if stream.packets == 0, since < 8 {
-                    Text("Waiting for the first motion packet…").foregroundColor(Palette.textSecondary)
+                    Text("Waiting for the first motion packet…").foregroundColor(StrandPalette.textSecondary)
                 } else {
                     Text("No motion data for \(Int(gap ?? since)) s. Check the strap is worn and connected; some firmware does not stream raw motion.")
                         .foregroundColor(.orange)
@@ -363,13 +363,13 @@ private struct SeriesChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Text(title).font(StrandFont.subhead).foregroundColor(Palette.textPrimary)
-                Text(unit).font(StrandFont.caption).foregroundColor(Palette.textTertiary)
+                Text(title).font(StrandFont.subhead).foregroundColor(StrandPalette.textPrimary)
+                Text(unit).font(StrandFont.caption).foregroundColor(StrandPalette.textTertiary)
                 Spacer()
                 ForEach(series) { s in
                     HStack(spacing: 4) {
                         Circle().fill(s.color).frame(width: 7, height: 7)
-                        Text(s.name).font(StrandFont.caption).foregroundColor(Palette.textSecondary)
+                        Text(s.name).font(StrandFont.caption).foregroundColor(StrandPalette.textSecondary)
                     }
                 }
             }
@@ -405,7 +405,7 @@ private struct SeriesChart: View {
                 }
             }
             .frame(height: 110)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.surfaceInset))
+            .background(RoundedRectangle(cornerRadius: 8).fill(StrandPalette.surfaceInset))
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
     }
@@ -424,8 +424,8 @@ private struct RepSignalChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                Text("Rep signal").font(StrandFont.subhead).foregroundColor(Palette.textPrimary)
-                Text("what the counter sees").font(StrandFont.caption).foregroundColor(Palette.textTertiary)
+                Text("Rep signal").font(StrandFont.subhead).foregroundColor(StrandPalette.textPrimary)
+                Text("what the counter sees").font(StrandFont.caption).foregroundColor(StrandPalette.textTertiary)
                 Spacer()
             }
             Canvas { ctx, size in
@@ -445,7 +445,7 @@ private struct RepSignalChart: View {
                     for (level, alpha) in [(c + 0.3 * h, 0.5), (c - 0.3 * h, 0.5), (c, 0.2)] {
                         var p = Path()
                         p.move(to: CGPoint(x: 0, y: y(level))); p.addLine(to: CGPoint(x: size.width, y: y(level)))
-                        ctx.stroke(p, with: .color(Palette.accent.opacity(alpha)),
+                        ctx.stroke(p, with: .color(StrandPalette.accent.opacity(alpha)),
                                    style: StrokeStyle(lineWidth: 0.8, dash: alpha < 0.3 ? [] : [4, 3]))
                     }
                 }
@@ -459,10 +459,10 @@ private struct RepSignalChart: View {
                     let q = CGPoint(x: x(pt.t), y: y(pt.v))
                     if i == 0 { path.move(to: q) } else { path.addLine(to: q) }
                 }
-                ctx.stroke(path, with: .color(Palette.accent), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                ctx.stroke(path, with: .color(StrandPalette.accent), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
             }
             .frame(height: 90)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Palette.surfaceInset))
+            .background(RoundedRectangle(cornerRadius: 8).fill(StrandPalette.surfaceInset))
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
     }
