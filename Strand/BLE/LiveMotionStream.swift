@@ -17,9 +17,12 @@ import StrandAnalytics
 // graph window and the finished sets live in memory and are dropped with `reset()`. (The raw-data
 // collector remains the way to keep raw IMU.)
 //
-// TAUGHT EXERCISES. Names the user gives sets are kept as `ExerciseTemplate`s in UserDefaults
-// (on-device only, like every other setting) and reloaded into the engine, so recognition improves with
-// use. See `ExerciseRecognizer` for what the recogniser can and cannot tell apart.
+// TRAINING. The user records a set under an exercise name (`startTraining` / `finishTraining`), or corrects
+// a tracked set's name; either way its sliding windows go into an `ExerciseModel`, saved as one JSON file
+// in Application Support (on-device only). While streaming, the model guesses each new window.
+//
+// SESSIONS. Between `startSession` and `endSession` the guesses also feed a `SessionTracker`, which logs
+// sets and reps. The log stays in memory until the next session or `reset()`.
 
 /// The rolling raw-channel window the graphs draw. All arrays have the same length.
 public struct MotionGraphWindow: Equatable {
@@ -54,10 +57,10 @@ public struct MotionGraphWindow: Equatable {
 @MainActor
 public final class LiveMotionStream: ObservableObject {
 
-    /// `UserDefaults` key for the taught exercises (JSON `[ExerciseTemplate]`).
-    static let templatesKey = "motionLab.templates.v1"
     /// Auto-stop guard: the IMU producer is a battery cost, so a forgotten stream ends itself.
     public static let maxStreamSeconds: TimeInterval = 90 * 60
+    /// Windows remembered for correcting tracked sets (≈100 minutes).
+    private static let maxHistory = 12_000
 
     @Published public private(set) var isStreaming = false
     @Published public private(set) var graph = MotionGraphWindow()
@@ -67,53 +70,104 @@ public final class LiveMotionStream: ObservableObject {
 
     // Engine state, republished after each frame.
     @Published public private(set) var engine = RepSetEngine.Status()
-    @Published public private(set) var sets: [DetectedSet] = []
     @Published public private(set) var trace: [RepTracePoint] = []
     @Published public private(set) var traceCenter: Double?
     @Published public private(set) var traceHalf: Double?
     @Published public private(set) var repMarks: [Double] = []
     @Published public private(set) var engineNow = 0.0
-    @Published public private(set) var templates: [ExerciseTemplate] = []
     /// A cardio rhythm (walking / running) was seen since the last reset — the screen says so instead of
     /// silently ignoring it.
     @Published public private(set) var cardioSeen = false
 
-    private let rep = RepSetEngine()
-    private let defaults: UserDefaults
+    // The trained model and the live guess.
+    @Published public private(set) var model = ExerciseModel()
+    /// The exercise being guessed right now; nil means "nothing".
+    @Published public private(set) var guess: String?
+    @Published public private(set) var guessConfidence = 0.0
+    /// The label being recorded, if training.
+    @Published public private(set) var training: String?
+    /// What the last recording taught.
+    @Published public private(set) var trainingNote: String?
 
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        if let data = defaults.data(forKey: Self.templatesKey),
-           let saved = try? JSONDecoder().decode([ExerciseTemplate].self, from: data) {
-            templates = saved
-            rep.templates = saved
+    @Published public private(set) var tracker = SessionTracker()
+    @Published public private(set) var sessionActive = false
+    /// Engine-clock start and end of the session, for its duration.
+    @Published public private(set) var sessionStartS = 0.0
+    @Published public private(set) var sessionEndS = 0.0
+
+    private let rep = RepSetEngine()
+    private let modelURL: URL?
+    private var windower = MotionWindower()
+    private var smoother = GuessSmoother()
+    private var history: [(window: MotionWindow, label: String?)] = []
+    private var trainingStartS = 0.0
+
+    public init(modelURL: URL? = LiveMotionStream.defaultModelURL) {
+        self.modelURL = modelURL
+        if let url = modelURL, let data = try? Data(contentsOf: url),
+           let saved = try? JSONDecoder().decode(ExerciseModel.self, from: data) {
+            model = saved
         }
+    }
+
+    public nonisolated static var defaultModelURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("motion-lab-model.json")
     }
 
     // MARK: Lifecycle (called by BLEManager around the strap commands)
 
     func begin(now: Date = Date()) {
-        reset()
+        resetStream()
         isStreaming = true
         startedAt = now
     }
 
     func end() {
         guard isStreaming else { return }
+        finishTraining()
+        endSession()
         isStreaming = false
+        guess = nil
         rep.breakStream()
         publishEngine()
     }
 
-    /// The BLE link dropped: the producer is gone, so the stream is over. Finished sets are kept.
+    /// The BLE link dropped: the producer is gone, so the stream is over. The session log is kept.
     public func noteLinkLost() { end() }
 
-    /// Forget the graph, the sets and the rep trace. Taught exercises are kept.
+    /// Forget the graph, the rep trace and the session log. The trained model is kept.
     public func reset() {
+        sessionActive = false
+        tracker = SessionTracker(); sessionStartS = 0; sessionEndS = 0
+        resetStream()
+    }
+
+    private func resetStream() {
         rep.resetSession()
         graph.clear()
         packets = 0; lastPacketAt = nil; cardioSeen = false
+        windower = MotionWindower(); smoother = GuessSmoother()
+        history = []
+        guess = nil; training = nil; trainingNote = nil
         publishEngine()
+    }
+
+    // MARK: Session
+
+    /// Start a fresh session log. The stream must be running.
+    public func startSession() {
+        guard isStreaming, training == nil, !sessionActive else { return }
+        tracker = SessionTracker()
+        sessionActive = true
+        sessionStartS = engineNow; sessionEndS = engineNow
+    }
+
+    public func endSession() {
+        guard sessionActive else { return }
+        sessionActive = false
+        sessionEndS = engineNow
+        tracker.finish()
     }
 
     // MARK: Frame intake
@@ -140,12 +194,22 @@ public final class LiveMotionStream: ObservableObject {
         g.endS = rep.nowS
         graph = g
         if events.contains(.cardioStarted) { cardioSeen = true }
+        var t = tracker
+        if sessionActive { t.push(samples: imu.samples, sampleRateHz: imu.sampleRateHz, endS: rep.nowS) }
+        for w in windower.push(imu.samples, sampleRateHz: imu.sampleRateHz, endS: rep.nowS) {
+            let p = model.classify(w)
+            history.append((w, p.label))
+            guess = smoother.push(p.label)
+            if p.label == guess { guessConfidence = p.confidence }
+            if sessionActive { t.push(window: w, label: p.label) }
+        }
+        if sessionActive { tracker = t; sessionEndS = rep.nowS }
+        if history.count > Self.maxHistory { history.removeFirst(history.count - Self.maxHistory) }
         publishEngine()
     }
 
     private func publishEngine() {
         engine = rep.status
-        sets = rep.sets
         trace = rep.trace
         traceCenter = rep.traceCenter
         traceHalf = rep.traceHalfAmplitude
@@ -153,36 +217,75 @@ public final class LiveMotionStream: ObservableObject {
         engineNow = rep.nowS
     }
 
-    // MARK: Naming sets (teaches the recogniser)
+    // MARK: Training
 
-    /// Name a finished set; its features become / refine a template, saved on-device.
-    public func nameSet(_ id: UUID, as name: String) {
-        guard rep.relabel(setId: id, as: name) else { return }
-        templates = rep.templates
-        if let data = try? JSONEncoder().encode(templates) { defaults.set(data, forKey: Self.templatesKey) }
-        // Re-publish so every set row shows the new name.
-        sets = rep.sets
+    /// Start recording a set of `label` (or of `ExerciseModel.nothingLabel`).
+    public func startTraining(_ label: String) {
+        guard isStreaming, training == nil, !sessionActive else { return }
+        rep.breakStream()                       // whatever came before is not part of this set
+        training = label
+        trainingStartS = rep.nowS
+        trainingNote = nil
+        publishEngine()
     }
 
-    /// Forget every taught exercise (and persist that).
-    public func forgetTaughtExercises() {
-        rep.templates = []
-        templates = []
-        defaults.removeObject(forKey: Self.templatesKey)
+    /// Stop recording and learn from it.
+    public func finishTraining() {
+        guard let label = training else { return }
+        training = nil
+        rep.breakStream()                       // close the set still being counted
+        let done = rep.sets.filter { $0.startS >= trainingStartS - 0.5 }
+        let isNothing = label == ExerciseModel.nothingLabel
+        let recording = history.map(\.window).filter { $0.t - MotionWindower.windowS >= trainingStartS - 0.5 }
+        let spans = done.map { ($0.startS - 0.5)...$0.endS }
+        if model.add(label: label, windows: ExerciseModel.trainingWindows(recording, spans: spans, label: label)) {
+            let reps = done.reduce(0) { $0 + $1.reps }
+            trainingNote = isNothing || reps == 0 ? "Learned \(label)." : "Learned \(label) from \(reps) reps."
+            save()
+        } else {
+            trainingNote = "Nothing learned: not enough movement. Do at least 3 reps before tapping Done."
+        }
+        publishEngine()
+    }
+
+    public func cancelTraining() {
+        training = nil
+        trainingNote = nil
+    }
+
+    /// Correct a tracked set's exercise. That set also becomes training for the name.
+    public func nameSet(_ id: UUID, as name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let s = tracker.sets.first(where: { $0.id == id }) else { return }
+        tracker.rename(id, to: name)
+        let mid = MotionWindower.windowS / 2
+        let windows = history.map(\.window).filter { !$0.still && $0.t - mid >= s.startS && $0.t - mid <= s.endS }
+        if model.add(label: name, windows: windows, id: id) { save() }
+    }
+
+    public func deleteSet(_ id: UUID) { tracker.delete(id) }
+
+    public func removeLastTraining(_ label: String) {
+        model.removeLast(label)
+        save()
+    }
+
+    public func forgetTraining() {
+        model.removeAll()
+        save()
+    }
+
+    private func save() {
+        guard let url = modelURL, let data = try? JSONEncoder().encode(model) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
     }
 
     // MARK: Derived display values
 
-    /// Exercises users commonly name, offered before free text. Order is display order.
-    public static let commonExercises = [
-        "Squat", "Push-up", "Biceps curl", "Overhead press", "Lateral raise", "Deadlift", "Lunge",
-        "Bench press", "Row", "Triceps extension", "Sit-up", "Russian twist",
-    ]
-
-    /// 1-based set number of the open or last set within its exercise block, for "Squat · set 3".
-    public func setNumber(for name: String) -> Int {
-        var n = 0
-        for s in sets.reversed() { if s.exercise == name { n += 1 } else { break } }
-        return n
+    /// Rows of the Train list: the presets, anything else trained, then "Nothing".
+    public var trainableLabels: [String] {
+        ExerciseModel.presets + model.exercises.filter { !ExerciseModel.presets.contains($0) }
+            + [ExerciseModel.nothingLabel]
     }
 }

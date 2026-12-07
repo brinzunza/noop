@@ -12,7 +12,7 @@ your sets. It is on the macOS sidebar (Body → Motion Lab) and the iOS More tab
 - **Live graphs** of the last 10 s of accelerometer (g) and gyroscope (°/s), X/Y/Z.
 - **Rep signal**: the one-dimensional signal the counter follows, the band it must cross, and a tick per rep.
 - **Live readout**: detected exercise, set number, rep count, seconds per rep, then a rest timer.
-- **Session**: finished sets grouped by exercise, each nameable.
+- **Session**: sets and reps logged live, totalled per exercise, each set correctable.
 
 ## Data path
 
@@ -29,11 +29,12 @@ strap ─ BLE ─▶ BLEManager ─▶ LiveMotionStream ─▶ RepSetEngine ─�
 | Start/stop | `BLEManager.startLiveMotion()` / `stopLiveMotion()` | START_RAW_DATA + TOGGLE_IMU_MODE, plus command 63 on a 4.0 |
 | Live feed | `Strand/BLE/LiveMotionStream.swift` | rolling window, republishes engine state, persists taught names |
 | Engine | `Packages/StrandAnalytics/.../RepSetEngine.swift` | streaming set/rep detection |
-| Recogniser | `Packages/StrandAnalytics/.../ExerciseRecognizer.swift` | features, patterns, taught templates |
+| Recogniser | `Packages/StrandAnalytics/.../ExerciseRecognizer.swift` | features and movement patterns (the engine's fallback) |
+| Trained model | `Packages/StrandAnalytics/.../ExerciseModel.swift` | sliding windows, k-nearest-neighbour |
 
 The stream is off unless you press Start; when off, the cost on the BLE path is one integer compare per
 frame. It stops itself after 90 minutes and when the link drops. Nothing is written to disk except the
-names you teach it (`UserDefaults`, on-device).
+training you record (on-device).
 
 ## How sets and reps are found
 
@@ -51,21 +52,27 @@ names you teach it (`UserDefaults`, on-device).
 6. Rhythms with a period under 1.25 s are reported as **cardio** (walking, running, jumping jacks) and are
    not counted as lifting sets.
 
-## What "detecting the exercise" can and can't mean
+## Guessing the exercise: train, then guess
 
-A single wrist sensor cannot tell a squat from an overhead press from physics alone: in both, the wrist
-travels along gravity. So recognition has two tiers.
+`ExerciseModel` (`StrandAnalytics`) learns the wearer's own exercises.
 
-1. **Taught.** Name a set once (tap the tag) and its orientation-invariant features (rep period, tilt swing,
-   motion-axis vs gravity, linear acceleration, gyro energy, rotation-axis vs gravity) become a template.
-   Later sets are matched to the nearest template. This is what separates squat / press / push-up for you.
-2. **Built-in movement pattern**, shown until you've named something: *arm arc* (curl, raise), *vertical
-   drive* (press, squat, push-up), *twist*, *cardio rhythm*, *other*. The thresholds are kinematic
-   reasoning, not fitted to data; they are constants in `PatternRules` so a labelled dataset can retune them
-   in one place.
+- **Window.** 4 s of IMU every 0.5 s (4 s covers about one rep), reduced to ten numbers: mean gravity
+  direction, per-axis accelerometer spread and gyroscope RMS, and the spread of |a|. They are in the sensor
+  frame on purpose, so the strap must be worn the same way as when trained.
+- **Train.** Tap Train, do a set, tap Done. Windows inside the reps the engine found are kept, which cuts off
+  the walk to and from the button. Correcting a finished set's name also trains. Saved on-device in
+  `motion-lab-model.json`.
+- **Guess.** A 7-nearest-neighbour vote, shown once 3 of the last 5 windows agree.
+- **Nothing.** Reported when the wrist is still, when the window is unlike everything trained, or when it is
+  closest to windows recorded as "Nothing".
 
-A taught template only claims a set whose pattern agrees with its own, so a "Biceps curl" template can't
-swallow a squat that happens to sit near it in feature space.
+## Sessions: sets and reps
+
+**Start session** logs a workout (`SessionTracker`). The model's window guess decides when a set is happening:
+it opens when 3 of 5 windows name an exercise, back-dated 3 s, and closes 8 s after the last one, or when a
+different exercise holds for 6 s. Reps are recounted from the whole set on each update (dominant
+accelerometer axis, hysteresis counter), so the live number can correct itself by one. Sets under 2 reps are
+dropped. The log is in memory only: it is not written to the workout history.
 
 ## Known limits
 
@@ -93,3 +100,4 @@ value can diverge in the meantime.
   seeds, fatigue, human jitter, mid-set pause, set splitting, walking, rest, fidget rate, taught naming.
 - `Packages/StrandAnalytics/Tests/StrandAnalyticsTests/ExerciseRecognizerTests.swift`: pattern rules,
   template matching and learning.
+- `Packages/StrandAnalytics/Tests/StrandAnalyticsTests/ExerciseModelTests.swift`: training, guessing, "nothing".

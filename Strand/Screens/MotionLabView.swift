@@ -7,8 +7,9 @@ import StrandAnalytics
 // Streams the strap's raw 100 Hz 6-axis IMU (accelerometer + gyroscope) and shows
 //   • live scrolling graphs of the last 10 s of accelerometer and gyroscope,
 //   • the 1-D "rep signal" the counter is following, with its rep band and rep marks,
-//   • the detected exercise, set number and rep count, a rest timer, and a list of finished sets that
-//     you can name (naming TEACHES the recogniser — see `ExerciseRecognizer`).
+//   • TRAIN mode: record sets of an exercise so the on-device model learns it (`ExerciseModel`),
+//   • GUESS mode: the exercise guessed from a sliding window (or "Nothing"),
+//   • SESSION mode: a running log of sets and reps, whose names you can correct (which also trains).
 //
 // The data path and detection live in `LiveMotionStream` / `RepSetEngine`; this file is presentation only.
 // `MotionLabView` is the thin environment wrapper; `MotionLabContent` takes the stream and two closures so
@@ -41,18 +42,31 @@ struct MotionLabContent: View {
     let stop: () -> Void
 
     @State private var startFailed = false
-    @State private var naming: DetectedSet?
+    @State private var naming: TrackedSet?
     @State private var customName = ""
     @State private var confirmClear = false
+    @State private var confirmForget = false
+    @State private var mode = Mode.session
+
+    private enum Mode: String, CaseIterable { case session = "Session", guess = "Guess", train = "Train" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
             controlCard
-            if stream.isStreaming || stream.packets > 0 {
-                liveCard
-                graphsCard
+            Picker("Mode", selection: $mode) {
+                ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
-            if !stream.sets.isEmpty { setsCard }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(stream.training != nil)
+            switch mode {
+            case .session:
+                sessionCard
+                if !stream.tracker.sets.isEmpty { setsCard }
+            case .guess: guessCard
+            case .train: trainCard
+            }
+            if stream.isStreaming || stream.packets > 0 { graphsCard }
             aboutCard
         }
         .onChangeCompat(of: connected) { isUp in
@@ -66,13 +80,17 @@ struct MotionLabContent: View {
             }
             Button("Cancel", role: .cancel) { naming = nil }
         } message: {
-            Text("The next set that moves like this one will be recognised by this name.")
+            Text("The model also learns this set under that name.")
+        }
+        .confirmationDialog("Forget all training?", isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("Forget all training", role: .destructive) { stream.forgetTraining() }
+            Button("Cancel", role: .cancel) { }
         }
         .confirmationDialog("Clear this session?", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("Clear sets and graphs", role: .destructive) { stream.reset() }
+            Button("Clear session and graphs", role: .destructive) { stream.reset() }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Exercises you have taught are kept.")
+            Text("Your training is kept.")
         }
     }
 
@@ -96,7 +114,7 @@ struct MotionLabContent: View {
                     Text("Connect your strap to start. Motion Lab streams raw movement from the strap, which uses more battery than normal use.")
                         .font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
                 } else {
-                    Text("Wear the strap on your wrist (or forearm, the same way each time), tap Start, then train. It stops by itself after 90 minutes.")
+                    Text("Wear the strap the same way each time and tap Start. It stops by itself after 90 minutes.")
                         .font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
                 }
                 if startFailed {
@@ -118,7 +136,7 @@ struct MotionLabContent: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(!connected)
                     }
-                    if !stream.sets.isEmpty || stream.packets > 0 {
+                    if !stream.tracker.sets.isEmpty || stream.packets > 0 {
                         Button("Clear") { confirmClear = true }.buttonStyle(.bordered)
                     }
                 }
@@ -126,35 +144,119 @@ struct MotionLabContent: View {
         }
     }
 
-    // MARK: Live readout
+    // MARK: Session
 
-    private var liveCard: some View {
-        StrandCard(tint: stream.engine.phase == .counting ? StrandPalette.accent : nil) {
+    private var sessionCard: some View {
+        let current = stream.tracker.current
+        return StrandCard(tint: current != nil ? StrandPalette.accent : nil) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(sessionTitle).font(StrandFont.title2).foregroundColor(StrandPalette.textPrimary)
+                        .lineLimit(2).minimumScaleFactor(0.7)
+                    Spacer()
+                    if stream.sessionActive || !stream.tracker.sets.isEmpty {
+                        Text(Self.mmss(Int(stream.sessionEndS - stream.sessionStartS)))
+                            .font(StrandFont.captionNumber).foregroundColor(StrandPalette.textSecondary)
+                    }
+                }
+                if let current {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text("\(current.reps)")
+                            .font(StrandFont.number(64, weight: .bold))
+                            .foregroundColor(StrandPalette.accent)
+                            .monospacedDigit()
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(current.reps == 1 ? "rep" : "reps").font(StrandFont.subhead)
+                                .foregroundColor(StrandPalette.textPrimary)
+                            Text("Set \(setNumber(of: current.exercise))").font(StrandFont.caption)
+                                .foregroundColor(StrandPalette.textSecondary)
+                        }
+                    }
+                }
+                if let note = sessionNote {
+                    Text(note).font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
+                }
+                ForEach(totals, id: \.exercise) { total in
+                    HStack {
+                        Text(total.exercise).font(StrandFont.subhead.weight(.semibold))
+                            .foregroundColor(StrandPalette.textPrimary)
+                        Spacer()
+                        Text("\(total.sets) \(total.sets == 1 ? "set" : "sets") · \(total.reps) reps")
+                            .font(StrandFont.bodyNumber).foregroundColor(StrandPalette.textPrimary)
+                    }
+                }
+                sessionButton
+            }
+        }
+    }
+
+    @ViewBuilder private var sessionButton: some View {
+        if stream.sessionActive {
+            Button {
+                stream.endSession()
+                stop()
+            } label: {
+                Label("End session", systemImage: "stop.fill").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent).tint(.red)
+        } else {
+            Button {
+                if !stream.isStreaming { startFailed = !start() }
+                stream.startSession()
+            } label: {
+                Label("Start session", systemImage: "figure.strengthtraining.traditional").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!connected || stream.model.exercises.isEmpty || stream.training != nil)
+        }
+    }
+
+    private var sessionTitle: String {
+        if let current = stream.tracker.current { return current.exercise }
+        if stream.sessionActive { return stream.tracker.sets.isEmpty ? "Ready" : "Resting" }
+        return stream.tracker.sets.isEmpty ? "Workout session" : "Session finished"
+    }
+
+    private var sessionNote: String? {
+        if stream.model.exercises.isEmpty { return "Train at least one exercise first (Train tab)." }
+        guard stream.sessionActive else {
+            return stream.tracker.sets.isEmpty ? "Sets and reps are logged automatically as you train." : nil
+        }
+        guard stream.tracker.current == nil else { return nil }
+        if let last = stream.tracker.sets.last {
+            return "Rest \(Self.mmss(max(0, Int(stream.engineNow - last.endS)))) · last: \(last.exercise), \(last.reps) reps"
+        }
+        return "Start your first set. It shows up a few seconds in."
+    }
+
+    /// Sets and reps per exercise, in the order first done. Includes the set in progress.
+    private var totals: [(exercise: String, sets: Int, reps: Int)] {
+        var out: [(exercise: String, sets: Int, reps: Int)] = []
+        for s in stream.tracker.sets + [stream.tracker.current].compactMap({ $0 }) {
+            if let i = out.firstIndex(where: { $0.exercise == s.exercise }) {
+                out[i].sets += 1; out[i].reps += s.reps
+            } else {
+                out.append((s.exercise, 1, s.reps))
+            }
+        }
+        return out
+    }
+
+    private func setNumber(of exercise: String) -> Int {
+        stream.tracker.sets.filter { $0.exercise == exercise }.count + 1
+    }
+
+    // MARK: Guess
+
+    private var guessCard: some View {
+        StrandCard(tint: stream.guess != nil ? StrandPalette.accent : nil) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(headline)
                     .font(StrandFont.title2)
                     .foregroundColor(StrandPalette.textPrimary)
                     .lineLimit(2)
                     .minimumScaleFactor(0.7)
-                if stream.engine.phase == .counting {
-                    HStack(alignment: .firstTextBaseline, spacing: 14) {
-                        Text("\(stream.engine.reps)")
-                            .font(StrandFont.number(64, weight: .bold))
-                            .foregroundColor(StrandPalette.accent)
-                            .monospacedDigit()
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(stream.engine.reps == 1 ? "rep" : "reps").font(StrandFont.subhead)
-                            if let g = stream.engine.guess {
-                                Text(setLabel(for: g)).font(StrandFont.caption).foregroundColor(StrandPalette.textSecondary)
-                            }
-                            if let p = stream.engine.periodS {
-                                Text(String(format: "%.1f s per rep", p)).font(StrandFont.caption)
-                                    .foregroundColor(StrandPalette.textSecondary)
-                            }
-                        }
-                        .foregroundColor(StrandPalette.textPrimary)
-                    }
-                } else if let sub = idleSubtitle {
+                if let sub = guessSubtitle {
                     Text(sub).font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
                 }
             }
@@ -162,38 +264,79 @@ struct MotionLabContent: View {
     }
 
     private var headline: String {
-        switch stream.engine.phase {
-        case .counting:
-            return stream.engine.guess?.name ?? "Counting…"
-        case .cardio:
-            return "Cardio rhythm"
-        case .idle:
-            if stream.engine.lastSetEndS != nil, let last = stream.sets.last {
-                return "Last: \(last.exercise)"
+        if stream.model.exercises.isEmpty { return "Nothing trained yet" }
+        if !stream.isStreaming { return "Stream stopped" }
+        return stream.guess ?? "Nothing"
+    }
+
+    private var guessSubtitle: String? {
+        if stream.model.exercises.isEmpty {
+            return "Switch to Train and record a few sets of each exercise, then come back to guess."
+        }
+        guard stream.isStreaming else { return nil }
+        if stream.guess != nil {
+            return stream.guessConfidence >= 0.75 ? "Confident" : "Not sure"
+        }
+        return "A guess appears a few seconds into a set."
+    }
+
+    // MARK: Train
+
+    private var trainCard: some View {
+        StrandCard {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Train").font(StrandFont.headline).foregroundColor(StrandPalette.textPrimary)
+                Text(stream.sessionActive
+                     ? "End your session to record training sets."
+                     : stream.isStreaming
+                     ? "Tap Train, do one set (at least 3 reps), then tap Done. A few sets of each works best."
+                     : "Start the motion stream above to record training sets.")
+                    .font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
+                ForEach(stream.trainableLabels, id: \.self) { label in
+                    trainRow(label)
+                }
+                if let note = stream.trainingNote {
+                    Text(note).font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
+                }
+                if !stream.model.sets.isEmpty {
+                    Button("Forget all training") { confirmForget = true }
+                        .buttonStyle(.borderless).font(StrandFont.caption)
+                }
             }
-            return stream.isStreaming ? "Ready — start your set" : "Stream stopped"
         }
     }
 
-    private var idleSubtitle: String? {
-        switch stream.engine.phase {
-        case .cardio:
-            return "A fast steady rhythm (walking, running, jumping jacks). Lifting sets aren't counted while it lasts."
-        case .idle:
-            if let end = stream.engine.lastSetEndS {
-                let rest = max(0, Int(stream.engineNow - end))
-                let last = stream.sets.last.map { "\($0.reps) reps" } ?? ""
-                return "Rest \(Self.mmss(rest)) · \(last)"
+    private func trainRow(_ label: String) -> some View {
+        let count = stream.model.setCount(label)
+        let recording = stream.training == label
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label == ExerciseModel.nothingLabel ? "Nothing (rest, walking)" : label)
+                    .font(StrandFont.subhead.weight(.semibold))
+                    .foregroundColor(StrandPalette.textPrimary)
+                if recording {
+                    Text(stream.engine.phase == .counting ? "Recording · \(stream.engine.reps) reps" : "Recording…")
+                        .font(StrandFont.caption).foregroundColor(.red)
+                }
             }
-            return stream.isStreaming ? "Do 3 or more steady reps and the set is picked up automatically." : nil
-        case .counting:
-            return nil
+            Spacer()
+            Text("\(count) \(count == 1 ? "set" : "sets")")
+                .font(StrandFont.captionNumber)
+                .foregroundColor(count == 0 ? StrandPalette.textTertiary : StrandPalette.textPrimary)
+            if recording {
+                Button("Cancel") { stream.cancelTraining() }.buttonStyle(.borderless)
+                Button("Done") { stream.finishTraining() }.buttonStyle(.borderedProminent).tint(.red)
+            } else {
+                Button("Train") { stream.startTraining(label) }
+                    .buttonStyle(.bordered)
+                    .disabled(!stream.isStreaming || stream.training != nil || stream.sessionActive)
+            }
         }
-    }
-
-    private func setLabel(for g: ExerciseGuess) -> String {
-        let n = stream.setNumber(for: g.name) + 1
-        return g.source == .taught ? "Set \(n) · matched your \(g.name)" : "Set \(n) · movement pattern"
+        .contextMenu {
+            if count > 0 {
+                Button("Remove last trained set", role: .destructive) { stream.removeLastTraining(label) }
+            }
+        }
     }
 
     // MARK: Graphs
@@ -226,59 +369,31 @@ struct MotionLabContent: View {
 
     private var setsCard: some View {
         StrandCard {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("Session").font(StrandFont.headline).foregroundColor(StrandPalette.textPrimary)
-                    Spacer()
-                    Text("\(stream.sets.count) sets · \(stream.sets.reduce(0) { $0 + $1.reps }) reps")
-                        .font(StrandFont.caption).foregroundColor(StrandPalette.textSecondary)
-                }
-                ForEach(ExerciseBlock.blocks(from: stream.sets)) { block in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(block.name).font(StrandFont.subhead.weight(.semibold))
-                                .foregroundColor(StrandPalette.textPrimary)
-                            Spacer()
-                            Text("\(block.sets.count) \(block.sets.count == 1 ? "set" : "sets") · \(block.totalReps) reps")
-                                .font(StrandFont.caption).foregroundColor(StrandPalette.textSecondary)
-                        }
-                        ForEach(Array(block.sets.enumerated()), id: \.element.id) { i, s in
-                            setRow(s, number: i + 1)
-                        }
-                    }
-                    if block.id != ExerciseBlock.blocks(from: stream.sets).last?.id {
-                        Divider().overlay(StrandPalette.hairline)
-                    }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Sets").font(StrandFont.headline).foregroundColor(StrandPalette.textPrimary)
+                ForEach(Array(stream.tracker.sets.enumerated()), id: \.element.id) { i, s in
+                    setRow(s, number: i + 1)
                 }
             }
         }
     }
 
-    private func setRow(_ s: DetectedSet, number: Int) -> some View {
+    private func setRow(_ s: TrackedSet, number: Int) -> some View {
         HStack(spacing: 10) {
-            Text("\(number)").font(StrandFont.captionNumber).frame(width: 18)
+            Text("\(number)").font(StrandFont.captionNumber).frame(width: 22)
                 .foregroundColor(StrandPalette.textTertiary)
-            Text("\(s.reps) reps").font(StrandFont.bodyNumber).foregroundColor(StrandPalette.textPrimary)
-            Text(String(format: "%.1f s/rep", s.features.periodS)).font(StrandFont.caption)
-                .foregroundColor(StrandPalette.textSecondary)
+            Text(s.exercise).font(StrandFont.subhead).foregroundColor(StrandPalette.textPrimary)
             Spacer()
-            if s.source == .pattern {
-                Text("Not named").font(StrandFont.caption).foregroundColor(.orange)
-            }
+            Text("\(s.reps) reps").font(StrandFont.bodyNumber).foregroundColor(StrandPalette.textPrimary)
             Menu {
-                ForEach(LiveMotionStream.commonExercises, id: \.self) { name in
+                ForEach(stream.trainableLabels.filter { $0 != ExerciseModel.nothingLabel }, id: \.self) { name in
                     Button(name) { stream.nameSet(s.id, as: name) }
-                }
-                if !stream.templates.isEmpty {
-                    Divider()
-                    ForEach(stream.templates.filter { !LiveMotionStream.commonExercises.contains($0.name) }) { t in
-                        Button(t.name) { stream.nameSet(s.id, as: t.name) }
-                    }
                 }
                 Divider()
                 Button("Other…") { customName = ""; naming = s }
+                Button("Delete set", role: .destructive) { stream.deleteSet(s.id) }
             } label: {
-                Label("Name", systemImage: "tag").labelStyle(.iconOnly)
+                Label("Edit set", systemImage: "tag").labelStyle(.iconOnly)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
@@ -291,16 +406,10 @@ struct MotionLabContent: View {
         StrandCard {
             VStack(alignment: .leading, spacing: 8) {
                 Text("How it works").font(StrandFont.headline).foregroundColor(StrandPalette.textPrimary)
-                Text("Reps and sets are found from the rhythm of your movement and work for any exercise where the wrist moves in a repeating pattern. Exercises are recognised by comparing a set to the ones you have named, so name a set once (tap the tag) and the next one is labelled automatically. Until then it shows a movement pattern such as an arm arc or a vertical drive.")
+                Text("Exercise names come from a small model trained on the sets you record: it compares the last 4 seconds of wrist movement with them. During a session a set starts when it recognises an exercise, reps are counted from your movement, and the set ends about 8 seconds after you stop.")
                     .font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
-                Text("A wrist sensor can't see your whole body, so two exercises that move the wrist the same way can look alike. Streaming continues if you leave this screen. Tap Stop to end it.")
+                Text("Wear the strap the same way as when you trained it. Recording some Nothing (walking, setting up) cuts false guesses. Streaming continues if you leave this screen; tap Stop to end it.")
                     .font(StrandFont.footnote).foregroundColor(StrandPalette.textSecondary)
-                if !stream.templates.isEmpty {
-                    Text("Taught: " + stream.templates.map(\.name).joined(separator: ", "))
-                        .font(StrandFont.caption).foregroundColor(StrandPalette.textTertiary)
-                    Button("Forget taught exercises") { stream.forgetTaughtExercises() }
-                        .buttonStyle(.borderless).font(StrandFont.caption)
-                }
             }
         }
     }
